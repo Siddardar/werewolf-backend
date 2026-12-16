@@ -6,10 +6,12 @@ export function processDayActions(room: RoomData) {
   const majorityThreshold = Math.floor(alivePlayerCount / 2) + 1; // More than half
 
   // Count votes for each player. Only alive players can vote, which is
-  // checked when the vote is submitted.
+  // checked when the vote is submitted. A null vote is a skipped vote.
   const voteCounts: Map<string, number> = new Map();
   for (const targetId of Object.values(room.actions)) {
-    voteCounts.set(targetId, (voteCounts.get(targetId) || 0) + 1);
+    if (targetId) {
+      voteCounts.set(targetId, (voteCounts.get(targetId) || 0) + 1);
+    }
   }
 
   // A strict majority means at most one player can reach the threshold

@@ -12,6 +12,8 @@ const MIN_PLAYERS = 3;
 const MAX_PLAYERS = 20;
 const MAX_NAME_LENGTH = 20;
 const MIN_PHASE_SECONDS = 10;
+const EARLY_END_MS = 5000; // a phase ends this soon after everyone has acted
+const NIGHT_ROLES = [Role.WEREWOLF, Role.DOCTOR, Role.SEER];
 const MAX_PHASE_SECONDS = 60 * 60;
 
 // One Durable Object per room. Cloudflare runs requests to the same object
@@ -23,11 +25,14 @@ export class Room extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       this.room = await ctx.storage.get<RoomData>('room');
+      if (this.room) {
+        this.room.picks ??= {}; // rooms saved before picks existed
+      }
     });
   }
 
   // Routes: /rooms/:code/create, /rooms/:code (state), /rooms/:code/join,
-  // /rooms/:code/start, /rooms/:code/action, /rooms/:code/leave
+  // /rooms/:code/start, /rooms/:code/pick, /rooms/:code/action, /rooms/:code/leave
   async fetch(request: Request): Promise<Response> {
     const [, roomCode, action = ''] = new URL(request.url).pathname.split('/').filter(Boolean);
     const route = `${request.method} ${action}`;
@@ -60,8 +65,11 @@ export class Room extends DurableObject<Env> {
         case 'POST start':
           this.startGame(room, player, now);
           break;
+        case 'POST pick':
+          this.pickTarget(room, player, (await readJson(request)).targetId);
+          break;
         case 'POST action':
-          this.submitAction(room, player, (await readJson(request)).targetId);
+          this.submitAction(room, player, (await readJson(request)).targetId, now);
           break;
         case 'POST leave':
           return await this.leaveRoom(room, player);
@@ -109,6 +117,7 @@ export class Room extends DurableObject<Env> {
       phaseEndsAt: null,
       players: [player],
       actions: {},
+      picks: {},
       winner: null,
       lastActivity: Date.now()
     };
@@ -185,49 +194,87 @@ export class Room extends DurableObject<Env> {
     console.log(`Game started in room ${room.roomCode}`);
   }
 
-  private submitAction(room: RoomData, player: Player, targetId: unknown) {
+  // Werewolves share their choice with the pack before confirming, and can
+  // change it until they do. null clears the pick.
+  private pickTarget(room: RoomData, player: Player, targetId: unknown) {
+    if (room.gameState !== GameState.IN_PROGRESS || room.currentPhase !== GamePhase.NIGHT) {
+      throw new HttpError(409, 'Werewolves can only pick at night');
+    }
+    if (player.role !== Role.WEREWOLF || !player.isAlive) {
+      throw new HttpError(403, 'Only living werewolves can pick a target');
+    }
+    if (player.id in room.actions) {
+      throw new HttpError(409, 'You already confirmed your choice');
+    }
+
+    if (targetId === null) {
+      delete room.picks[player.id];
+      return;
+    }
+
+    const target = room.players.find(p => p.id === targetId && p.isAlive);
+    if (!target || target.role === Role.WEREWOLF) {
+      throw new HttpError(400, 'Choose a living player who is not a werewolf');
+    }
+    room.picks[player.id] = target.id;
+  }
+
+  // targetId is null when a player skips the day vote, or confirms a night
+  // with no ability. Everyone presses something at night, so the screen
+  // doesn't reveal who has a role.
+  private submitAction(room: RoomData, player: Player, targetId: unknown, now: number) {
     if (room.gameState !== GameState.IN_PROGRESS) {
       throw new HttpError(409, 'The game is not in progress');
     }
     if (!player.isAlive) {
       throw new HttpError(403, 'Eliminated players cannot act');
     }
-    if (room.actions[player.id]) {
+    if (player.id in room.actions) {
       throw new HttpError(409, 'You already acted this phase');
     }
 
-    const target = room.players.find(p => p.id === targetId && p.isAlive);
-    if (!target) {
-      throw new HttpError(400, 'Choose a player who is still alive');
-    }
+    const isNight = room.currentPhase === GamePhase.NIGHT;
+    const hasNightAction = NIGHT_ROLES.includes(player.role);
 
-    if (room.currentPhase === GamePhase.DAY) {
-      if (target.id === player.id) {
-        throw new HttpError(400, 'You cannot vote for yourself');
+    if (targetId === null) {
+      if (isNight && hasNightAction) {
+        throw new HttpError(400, 'Choose a player');
       }
     } else {
-      // The server decides what the action means from the player's real role
-      switch (player.role) {
-        case Role.WEREWOLF:
-          if (target.role === Role.WEREWOLF) {
-            throw new HttpError(400, 'Werewolves cannot target each other');
-          }
-          break;
-        case Role.DOCTOR:
-          break;
-        case Role.SEER:
-          if (target.id === player.id) {
-            throw new HttpError(400, 'You cannot investigate yourself');
-          }
-          player.seerResult = { targetId: target.id, isWerewolf: target.role === Role.WEREWOLF };
-          break;
-        default:
-          throw new HttpError(403, 'Your role has no night action');
+      if (isNight && !hasNightAction) {
+        throw new HttpError(403, 'Your role has no night action');
+      }
+
+      const target = room.players.find(p => p.id === targetId && p.isAlive);
+      if (!target) {
+        throw new HttpError(400, 'Choose a player who is still alive');
+      }
+
+      if (!isNight) {
+        if (target.id === player.id) {
+          throw new HttpError(400, 'You cannot vote for yourself');
+        }
+      } else if (player.role === Role.WEREWOLF && target.role === Role.WEREWOLF) {
+        throw new HttpError(400, 'Werewolves cannot target each other');
+      } else if (player.role === Role.SEER) {
+        if (target.id === player.id) {
+          throw new HttpError(400, 'You cannot investigate yourself');
+        }
+        player.seerResult = { targetId: target.id, isWerewolf: target.role === Role.WEREWOLF };
       }
     }
 
-    room.actions[player.id] = target.id;
-    console.log(`${player.id} targeted ${target.id} in room ${room.roomCode}`);
+    room.actions[player.id] = (targetId as string | null);
+    if (isNight && player.role === Role.WEREWOLF) {
+      room.picks[player.id] = targetId as string;
+    }
+    console.log(`${player.id} targeted ${targetId ?? 'nobody'} in room ${room.roomCode}`);
+
+    // Once everyone alive has acted, cut the phase short
+    const everyoneActed = room.players.every(p => !p.isAlive || p.id in room.actions);
+    if (everyoneActed && room.phaseEndsAt !== null) {
+      room.phaseEndsAt = Math.min(room.phaseEndsAt, now + EARLY_END_MS);
+    }
   }
 
   // Runs every phase transition whose deadline has passed. Each new deadline
@@ -320,7 +367,14 @@ export class Room extends DurableObject<Env> {
         isAlive: player.isAlive,
         isHost: player.id === room.hostId,
         role: player.role,
+        hasActed: player.id in room.actions,
         actionTarget: room.actions[player.id] ?? null,
+        pick: room.picks[player.id] ?? null,
+        pack: isWerewolf && room.currentPhase === GamePhase.NIGHT
+          ? room.players
+            .filter(p => p.role === Role.WEREWOLF && p.isAlive && p.id !== player.id)
+            .map(p => ({ id: p.id, name: p.name, targetId: room.picks[p.id] ?? null, confirmed: p.id in room.actions }))
+          : null,
         seerResult: player.seerResult ?? null
       }
     };

@@ -56,7 +56,8 @@ export interface RoomData {
   dayCount: number;
   phaseEndsAt: number | null; // epoch ms
   players: Player[]; // join order
-  actions: Record<string, string>; // playerId -> targetPlayerId, current phase only
+  actions: Record<string, string | null>; // playerId -> targetPlayerId (null: no target), current phase only
+  picks: Record<string, string>; // werewolfId -> targetPlayerId the pack can see, before confirming
   winner: Winner | null;
   lastActivity: number; // epoch ms
 }
@@ -68,6 +69,14 @@ export interface PlayerView {
   isAlive: boolean;
   isHost: boolean;
   role?: Role; // only for yourself, fellow werewolves, or after the game ends
+}
+
+// A fellow werewolf's choice, shown to the rest of the pack at night
+export interface PackMember {
+  id: string;
+  name: string;
+  targetId: string | null;
+  confirmed: boolean;
 }
 
 export interface RoomView {
@@ -82,7 +91,10 @@ export interface RoomView {
   players: PlayerView[];
   you: PlayerView & {
     role: Role;
+    hasActed: boolean;
     actionTarget: string | null;
+    pick: string | null; // werewolves: your current pick, before confirming
+    pack: PackMember[] | null; // werewolves at night: the rest of the pack
     seerResult: SeerResult | null;
   };
 }

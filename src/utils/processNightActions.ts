@@ -4,12 +4,20 @@ export function processNightActions(room: RoomData) {
   const werewolfVotes: Map<string, number> = new Map();
   const protectedIds = new Set<string>();
 
-  for (const [actorId, targetId] of Object.entries(room.actions)) {
-    const actor = room.players.find(p => p.id === actorId);
-    if (actor?.role === Role.WEREWOLF) {
-      werewolfVotes.set(targetId, (werewolfVotes.get(targetId) || 0) + 1);
-    } else if (actor?.role === Role.DOCTOR) {
-      protectedIds.add(targetId);
+  for (const player of room.players) {
+    if (!player.isAlive) continue;
+
+    if (player.role === Role.WEREWOLF) {
+      // A pick the werewolf never confirmed still counts
+      const targetId = room.actions[player.id] ?? room.picks[player.id];
+      if (targetId) {
+        werewolfVotes.set(targetId, (werewolfVotes.get(targetId) || 0) + 1);
+      }
+    } else if (player.role === Role.DOCTOR) {
+      const targetId = room.actions[player.id];
+      if (targetId) {
+        protectedIds.add(targetId);
+      }
     }
   }
 
@@ -28,7 +36,8 @@ export function processNightActions(room: RoomData) {
     }
   }
 
-  // Clear actions and seer results for the next phase
+  // Clear actions, picks, and seer results for the next phase
   room.actions = {};
+  room.picks = {};
   room.players.forEach(p => delete p.seerResult);
 }
