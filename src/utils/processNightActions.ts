@@ -1,30 +1,34 @@
-import { GameRoom, Role } from "../types/game";
+import { RoomData, Role } from "../types/game";
 
-export function processNightActions(room: GameRoom) {
-  const actionEntries = Array.from(room.votes.entries());
-  
-  // Step 1: Process all werewolf kills
-  for (const [action, targetId] of actionEntries) {
-    if (action.role === Role.WEREWOLF) {
-      const targetPlayer = room.players.get(targetId);
-      if (targetPlayer && targetPlayer.isAlive) {
-        targetPlayer.isAlive = false;
-        console.log(`Werewolf ${action.playerId} kills ${targetId}`);
-      }
-    }
-  }
-  
-  // Step 2: Process all doctor saves
-  for (const [action, targetId] of actionEntries) {
-    if (action.role === Role.DOCTOR) {
-      const targetPlayer = room.players.get(targetId);
-      if (targetPlayer) {
-        targetPlayer.isAlive = true;
-        console.log(`Doctor ${action.playerId} saves ${targetId}`);
-      }
+export function processNightActions(room: RoomData) {
+  const werewolfVotes: Map<string, number> = new Map();
+  const protectedIds = new Set<string>();
+
+  for (const [actorId, targetId] of Object.entries(room.actions)) {
+    const actor = room.players.find(p => p.id === actorId);
+    if (actor?.role === Role.WEREWOLF) {
+      werewolfVotes.set(targetId, (werewolfVotes.get(targetId) || 0) + 1);
+    } else if (actor?.role === Role.DOCTOR) {
+      protectedIds.add(targetId);
     }
   }
 
-  // Clear votes for the next phase
-  room.votes.clear();
+  // Werewolves share one kill: the most-voted target, ties broken at random
+  const maxVotes = Math.max(0, ...werewolfVotes.values());
+  const candidates = [...werewolfVotes].filter(([, votes]) => votes === maxVotes).map(([id]) => id);
+  const victimId = candidates[Math.floor(Math.random() * candidates.length)];
+
+  const victim = room.players.find(p => p.id === victimId);
+  if (victim && victim.isAlive) {
+    if (protectedIds.has(victim.id)) {
+      console.log(`Doctor saves ${victim.id}`);
+    } else {
+      victim.isAlive = false;
+      console.log(`Werewolves kill ${victim.id}`);
+    }
+  }
+
+  // Clear actions and seer results for the next phase
+  room.actions = {};
+  room.players.forEach(p => delete p.seerResult);
 }

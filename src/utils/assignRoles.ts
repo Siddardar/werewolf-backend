@@ -1,14 +1,17 @@
 import { Player, RoleCount, Role } from "../types/game";
 
 export function assignRoles(players: Player[], roles: RoleCount): Map<string, Role> {
-  // Create array of all roles based on counts
+  // Create array of all roles based on counts, werewolves first so they
+  // survive the trim below
   const roleArray: Role[] = [];
-  
+  const entries = Object.entries(roles) as [Role, number][];
+  entries.sort(([a], [b]) => Number(b === Role.WEREWOLF) - Number(a === Role.WEREWOLF));
+
   // Add each role the specified number of times (excluding WAITING)
-  Object.entries(roles).forEach(([role, count]) => {
+  entries.forEach(([role, count]) => {
     if (role !== Role.WAITING && count > 0) {
       for (let i = 0; i < count; i++) {
-        roleArray.push(role as Role);
+        roleArray.push(role);
       }
     }
   });
@@ -18,13 +21,9 @@ export function assignRoles(players: Player[], roles: RoleCount): Map<string, Ro
     roleArray.splice(players.length);
   }
 
-  // Validate that we have enough roles for all players
-  if (roleArray.length < players.length) {
-    const diff = players.length - roleArray.length;
-    // If there are not enough roles, fill the remaining players with VILLAGER
-    for (let i = 0; i < diff; i++) {
-      roleArray.push(Role.VILLAGER);
-    }
+  // If there are not enough roles, fill the remaining players with VILLAGER
+  while (roleArray.length < players.length) {
+    roleArray.push(Role.VILLAGER);
   }
 
   // Shuffle the roles array using Fisher-Yates algorithm
@@ -35,7 +34,7 @@ export function assignRoles(players: Player[], roles: RoleCount): Map<string, Ro
 
   // Create Map of playerID -> Role
   const assignments = new Map<string, Role>();
-  
+
   players.forEach((player, index) => {
     assignments.set(player.id, roleArray[index]);
   });
